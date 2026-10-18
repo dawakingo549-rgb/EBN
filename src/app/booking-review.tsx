@@ -1,8 +1,9 @@
+import { ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from '@/components/native';
+import { useAppSettings } from '@/lib/app-settings';
+import { createBooking } from '@/lib/bookings';
+import { notify } from '@/lib/notify';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from '@/components/native';
-import { createBooking } from '@/lib/bookings';
-import { useAppSettings } from '@/lib/app-settings';
 
 function firstParam(value: string | string[] | undefined, fallback: string) {
   if (Array.isArray(value)) return value[0] || fallback;
@@ -42,7 +43,7 @@ export default function BookingReviewScreen() {
       await createBooking({ service, date, time, address, brand, model, problem, paymentMethod: settings.paymentMethod, preferredTechnicianId: preferredTechnicianId || null });
       setBookingConfirmed(true);
     } catch (error) {
-      Alert.alert('Request was not saved', error instanceof Error ? error.message : 'Check your connection and try again.');
+      notify('Request was not saved', error instanceof Error ? error.message : 'Check your connection and try again.');
     } finally {
       setIsSaving(false);
     }
