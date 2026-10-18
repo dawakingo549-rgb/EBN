@@ -1,10 +1,6 @@
-import { useState } from 'react';
-import { useRouter } from 'expo-router';
-import { supabase } from '@/lib/supabase';
-import { startPreviewMode } from '@/lib/demo-mode';
 import {
-  KeyboardAvoidingView,
   ActivityIndicator,
+  KeyboardAvoidingView,
   Platform,
   Pressable,
   SafeAreaView,
@@ -15,6 +11,9 @@ import {
   TextInput,
   View,
 } from '@/components/native';
+import { supabase } from '@/lib/supabase';
+import { useRouter } from 'expo-router';
+import { useState } from 'react';
 
 type UserRole = 'Client' | 'Technician';
 
@@ -249,36 +248,6 @@ export default function LoginScreen() {
                 </Pressable>
               ))}
             </View>
-
-            {__DEV__ ? (
-              <View style={styles.previewArea}>
-                <Text style={styles.previewTitle}>Continue without signing in</Text>
-                <Text style={styles.previewNote}>Preview only · Changes stay on this device and are not saved to Supabase.</Text>
-                <View style={styles.previewButtons}>
-                  <Pressable
-                    accessibilityRole="button"
-                    style={[styles.previewButton, styles.clientPreviewButton]}
-                    onPress={() => { startPreviewMode(); router.replace('/home'); }}
-                  >
-                    <Text style={styles.clientPreviewText}>Preview Client</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    style={[styles.previewButton, styles.technicianPreviewButton]}
-                    onPress={() => { startPreviewMode(); router.replace('/technician-home'); }}
-                  >
-                    <Text style={styles.technicianPreviewText}>Preview Technician</Text>
-                  </Pressable>
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  style={[styles.previewButton, styles.previewAdminButton]}
-                  onPress={() => { startPreviewMode(); router.replace('/admin-dispatch'); }}
-                >
-                  <Text style={styles.adminPreviewText}>Preview Admin Dashboard</Text>
-                </Pressable>
-              </View>
-            ) : null}
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
