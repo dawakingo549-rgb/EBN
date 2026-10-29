@@ -1,6 +1,4 @@
-import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
-import { useState } from 'react';
-import {
+  import {
   Modal,
   Pressable,
   SafeAreaView,
@@ -10,15 +8,9 @@ import {
   TextInput,
   View,
 } from '@/components/native';
-
-const deviceTypes = [
-  'TV Repair',
-  'Refrigerator',
-  'Washing Machine',
-  'Microwave',
-  'Sound System',
-  'Other Electronics',
-];
+import { SERVICE_TYPES, isServiceType } from '@/lib/services';
+import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { useState } from 'react';
 
 function firstParam(value: string | string[] | undefined, fallback: string) {
   if (Array.isArray(value)) return value[0] || fallback;
@@ -29,9 +21,12 @@ export default function RequestServiceScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ service?: string | string[] }>();
 
-  const initialService = firstParam(params.service, 'Electronics Repair');
+  // Only accept a service from the shared list; anything else falls back to the
+  // first one so the booking can always be matched to a technician.
+  const requested = firstParam(params.service, '');
+  const initialService = isServiceType(requested) ? requested : SERVICE_TYPES[0];
 
-  const [deviceType, setDeviceType] = useState(initialService);
+  const [deviceType, setDeviceType] = useState<string>(initialService);
   const [brand, setBrand] = useState('');
   const [model, setModel] = useState('');
   const [problem, setProblem] = useState('');
@@ -179,7 +174,7 @@ export default function RequestServiceScreen() {
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>Choose a device type</Text>
 
-            {deviceTypes.map((type) => (
+            {SERVICE_TYPES.map((type) => (
               <Pressable
                 key={type}
                 style={styles.option}

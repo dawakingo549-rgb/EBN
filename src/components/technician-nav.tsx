@@ -1,10 +1,10 @@
-import { useRouter, type Href } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from '@/components/native';
+import { useRouter, type Href } from 'expo-router';
 
 const tabs = [
   { label: 'Home', icon: '⌂', route: '/technician-home' },
   { label: 'Requests', icon: '▤', route: '/technician' },
-  { label: 'Alerts', icon: '♧', route: '/notifications' },
+  { label: 'Alerts', icon: '♧', route: '/technician-notifications' },
   { label: 'Profile', icon: '♙', route: '/technician-profile' },
 ] as const;
 

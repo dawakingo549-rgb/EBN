@@ -17,6 +17,10 @@ import { useState } from 'react';
 
 type UserRole = 'Client' | 'Technician';
 
+function homeFor(role: string) {
+  return String(role).toLowerCase() === 'technician' ? '/technician-home' : '/home';
+}
+
 export default function LoginScreen() {
   const router = useRouter();
   const [role, setRole] = useState<UserRole>('Client');
@@ -31,71 +35,77 @@ export default function LoginScreen() {
   const [messageIsError, setMessageIsError] = useState(true);
 
   async function submitAuth() {
-    if (!supabase) {
-      setMessageIsError(true);
-      setAuthMessage('Database not connected. Check the Supabase settings in the EBN root .env file, then restart Expo.');
-      return;
-    }
-    if (!email.trim() || !password) {
-      setMessageIsError(true);
-      setAuthMessage('Enter your email address and password to continue.');
-      return;
-    }
-    if (isCreatingAccount && !fullName.trim()) {
-      setMessageIsError(true);
-      setAuthMessage('Enter your name to create an account.');
-      return;
-    }
-
-    setIsSubmitting(true);
-    setAuthMessage('');
-    try {
-      if (isCreatingAccount) {
-        const { data, error } = await supabase.auth.signUp({
-          email: email.trim().toLowerCase(),
-          password,
-          options: { data: { full_name: fullName.trim(), role } },
-        });
-        if (error) throw error;
-        if (!data.session) {
-          setMessageIsError(false);
-          setAuthMessage('Account created. Check your email, confirm the address, then sign in here.');
-          setIsCreatingAccount(false);
-          return;
-        }
-        router.replace(role === 'Technician' ? '/technician-home' : '/home');
-      } else {
-        const { data, error } = await supabase.auth.signInWithPassword({
-          email: email.trim().toLowerCase(),
-          password,
-        });
-        if (error) throw error;
-        const { data: profile, error: profileError } = await supabase
-          .from('profiles')
-          .select('role')
-          .eq('id', data.user.id)
-          .single();
-        if (profileError) throw new Error(`Could not read your account role: ${profileError.message}`);
-        const accountRole = profile.role;
-        if (accountRole === 'Admin') {
-          router.replace('/home');
-          return;
-        }
-        if (accountRole !== role) {
-          await supabase.auth.signOut();
-          setMessageIsError(true);
-          setAuthMessage(`This email is registered as a ${String(accountRole).toLowerCase()} account. Select ${String(accountRole)} below.`);
-          return;
-        }
-        router.replace(role === 'Technician' ? '/technician-home' : '/home');
-      }
-    } catch (error) {
-      setMessageIsError(true);
-      setAuthMessage(error instanceof Error ? error.message : 'Sign-in failed. Please check your details and try again.');
-    } finally {
-      setIsSubmitting(false);
-    }
+  if (!supabase) {
+    setMessageIsError(true);
+    setAuthMessage('Database not connected. Check the Supabase settings in the EBN root .env file.');
+    return;
   }
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || !password) {
+    setMessageIsError(true);
+    setAuthMessage('Enter your email address and password to continue.');
+    return;
+  }
+  if (isCreatingAccount && !fullName.trim()) {
+    setMessageIsError(true);
+    setAuthMessage('Enter your name to create an account.');
+    return;
+  }
+
+  setIsSubmitting(true);
+  setAuthMessage('');
+  try {
+    if (isCreatingAccount) {
+      const { data, error } = await supabase.auth.signUp({
+  email: cleanEmail,
+  password,
+  options: { data: { full_name: fullName.trim(), role } },
+});
+      if (error) throw error;
+
+      // If email confirmation is on in Supabase, there is no session yet
+      if (!data.session) {
+        setMessageIsError(false);
+        setAuthMessage('Account created. Check your email to confirm it, then sign in.');
+        setIsCreatingAccount(false);
+        return;
+      }
+      router.replace(homeFor(role));
+    } else {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password,
+      });
+      if (error) throw error;
+
+      const { data: profile, error: profileError } = await supabase
+        .from('profiles')
+        .select('role')
+        .eq('id', data.user.id)
+        .single();
+      if (profileError) throw profileError;
+
+      const accountRole = String(profile.role);
+
+      if (accountRole.toLowerCase() === 'admin') {
+        router.replace('/home');
+        return;
+      }
+      if (accountRole.toLowerCase() !== String(role).toLowerCase()) {
+        await supabase.auth.signOut();
+        setMessageIsError(true);
+        setAuthMessage(`This email is registered as a ${accountRole} account. Select ${accountRole} below.`);
+        return;
+      }
+      router.replace(homeFor(accountRole));
+    }
+  } catch (error) {
+    setMessageIsError(true);
+    setAuthMessage(error instanceof Error ? error.message : 'Sign-in failed. Please check your details and try again.');
+  } finally {
+    setIsSubmitting(false);
+  }
+}
 
   async function sendPasswordReset() {
     if (!supabase) {
@@ -103,12 +113,17 @@ export default function LoginScreen() {
       setAuthMessage('Database not connected. Check the Supabase settings in the EBN root .env file.');
       return;
     }
-    if (!email.trim()) {
+
+    // Safely convert email to string to avoid event/trim crashes
+    const safeEmail = String(email || '').trim();
+
+    if (!safeEmail) {
       setMessageIsError(true);
       setAuthMessage('Enter your account email above, then tap Forgot password again.');
       return;
     }
-    const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase());
+
+    const { error } = await supabase.auth.resetPasswordForEmail(safeEmail.toLowerCase());
     setMessageIsError(Boolean(error));
     setAuthMessage(error?.message ?? 'If that email has an account, a password reset link has been sent.');
   }

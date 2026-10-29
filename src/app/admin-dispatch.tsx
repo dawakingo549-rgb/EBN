@@ -1,6 +1,3 @@
-import { useCallback, useState } from 'react';
-import { useFocusEffect, useRouter } from 'expo-router';
-import { Image } from 'expo-image';
 import { ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from '@/components/native';
 import {
   assignTechnician, getAdminBookings, getDispatchBookings, listAvailableTechnicians, listTechnicianReviews,
@@ -8,8 +5,17 @@ import {
 } from '@/lib/bookings';
 import { assignPreviewTechnician, getPreviewAdminTechnicians, getPreviewAllAdminBookings, getPreviewDispatchBookings, getPreviewDispatchMatches, isPreviewMode, reviewPreviewTechnician, stopPreviewMode } from '@/lib/demo-mode';
 import { supabase } from '@/lib/supabase';
+import { Image } from 'expo-image';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
 
 type TechnicianFilter = 'All' | 'Pending' | 'Approved' | 'Needs changes';
+type ClientInfo = { full_name: string | null; phone: string | null };
+
+// BookingRow may not declare client_id, so read it safely.
+function clientIdOf(booking: BookingRow): string {
+  return ((booking as BookingRow & { client_id?: string }).client_id ?? '');
+}
 
 export default function AdminDispatchScreen() {
   const router = useRouter();
@@ -17,6 +23,8 @@ export default function AdminDispatchScreen() {
   const [allBookings, setAllBookings] = useState<BookingRow[]>([]);
   const [technicians, setTechnicians] = useState<TechnicianReview[]>([]);
   const [matches, setMatches] = useState<Record<string, TechnicianOption[]>>({});
+  const [clients, setClients] = useState<Record<string, ClientInfo>>({});
+  const [confirmKey, setConfirmKey] = useState('');
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const [technicianFilter, setTechnicianFilter] = useState<TechnicianFilter>('All');
   const [technicianSearch, setTechnicianSearch] = useState('');
@@ -59,6 +67,17 @@ export default function AdminDispatchScreen() {
       }
       const [requests, profiles, allRequests] = await Promise.all([getDispatchBookings(), listTechnicianReviews(), getAdminBookings()]);
       const available = await Promise.all(requests.map(async (booking) => [booking.id, await listAvailableTechnicians(booking.service, booking.appointment_date, booking.appointment_time, booking.address)] as const));
+
+      // Customer name and phone for each waiting request (admins may read profiles).
+      const clientIds = Array.from(new Set(requests.map((booking) => clientIdOf(booking)).filter(Boolean)));
+      if (clientIds.length && supabase) {
+        const { data } = await supabase.from('profiles').select('id, full_name, phone').in('id', clientIds);
+        setClients(Object.fromEntries((data ?? []).map((profile) => [
+          profile.id as string,
+          { full_name: profile.full_name as string | null, phone: profile.phone as string | null },
+        ])));
+      }
+
       setBookings(requests);
       setAllBookings(allRequests);
       setTechnicians(profiles);
@@ -92,6 +111,23 @@ export default function AdminDispatchScreen() {
       setIsError(true);
       setMessage(error instanceof Error ? error.message : 'Could not update technician approval.');
     } finally { setBusyId(''); }
+  }
+
+  // Explains, per approved technician, why they cannot take this request.
+  function whyNoMatch(booking: BookingRow): string[] {
+    const address = booking.address.toLowerCase();
+    const approved = technicians.filter((technician) => technician.technician_approved);
+    if (approved.length === 0) return ['No approved technicians yet. Approve one in the list above.'];
+    return approved.map((technician) => {
+      if (!technician.technician_services.includes(booking.service)) {
+        return `${technician.full_name}: does not list "${booking.service}" (has: ${technician.technician_services.join(', ') || 'none'}).`;
+      }
+      const area = technician.service_area.trim().toLowerCase();
+      if (area && !address.includes(area)) {
+        return `${technician.full_name}: service area "${technician.service_area}" is not in this address.`;
+      }
+      return `${technician.full_name}: matches the service and area, but is switched unavailable or already booked on ${booking.appointment_date} ${booking.appointment_time}.`;
+    });
   }
 
   async function assign(booking: BookingRow, technician: TechnicianOption) {
@@ -194,29 +230,49 @@ export default function AdminDispatchScreen() {
         {visibleBookings.map((booking) => {
           const choices = matches[booking.id] ?? [];
           const preferenceFirst = [...choices].sort((a, b) => Number(b.id === booking.preferred_technician_id) - Number(a.id === booking.preferred_technician_id));
+          const client = clients[clientIdOf(booking)];
           return (
             <View key={booking.id} style={styles.card}>
               <Text style={styles.cardTitle}>{booking.service}</Text>
               <Text style={styles.detail}>{booking.brand}{booking.model ? ` · ${booking.model}` : ''}</Text>
+              <Text style={styles.detail}>Problem: {booking.problem}</Text>
               <Text style={styles.detail}>Appointment: {booking.appointment_date} · {booking.appointment_time}</Text>
               <Text style={styles.detail}>Location: {booking.address}</Text>
+              <Text style={styles.detail}>Customer: {client?.full_name || 'Name not set'} · {client?.phone || 'No phone on file'}</Text>
               <Text style={styles.preference}>Customer preference: {booking.preferred_technician_id ? technicians.find((item) => item.id === booking.preferred_technician_id)?.full_name ?? 'Preferred technician is not currently eligible' : 'No preference'}</Text>
-              {preferenceFirst.length === 0 ? <Text style={styles.empty}>No approved technician matches this service, area, and time. Ask a technician to update their profile/availability, or contact the customer to choose another slot.</Text> : null}
-              {preferenceFirst.map((technician) => (
-                <View key={technician.id} style={styles.match}>
-                  <View style={styles.matchHeader}>
-                    <View style={styles.matchAvatar}>{technician.technician_avatar_url ? <Image source={{ uri: technician.technician_avatar_url }} style={styles.matchAvatarImage} contentFit="cover" /> : <Text style={styles.avatarLetter}>{technician.full_name?.charAt(0).toUpperCase() || 'T'}</Text>}</View>
-                    <View style={styles.matchCopy}>
-                      <View style={styles.titleRow}><Text style={styles.matchName}>{technician.full_name}</Text>{booking.preferred_technician_id === technician.id ? <Text style={styles.preferenceTag}>Customer preference</Text> : null}</View>
-                      <Text style={styles.detail}>{technician.years_experience} years · {technician.service_area || 'All areas'}</Text>
-                      {technician.technician_bio ? <Text style={styles.detail}>{technician.technician_bio}</Text> : null}
-                    </View>
-                  </View>
-                  <Pressable style={styles.secondary} onPress={() => void assign(booking, technician)} disabled={busyId === booking.id}>
-                    {busyId === booking.id ? <ActivityIndicator color="#1768E8" /> : <Text style={styles.secondaryText}>Assign {technician.full_name}</Text>}
-                  </Pressable>
+              {preferenceFirst.length === 0 ? (
+                <View>
+                  <Text style={styles.empty}>No technician can take this request. Reasons:</Text>
+                  {whyNoMatch(booking).map((reason) => <Text key={reason} style={styles.detail}>• {reason}</Text>)}
                 </View>
-              ))}
+              ) : null}
+              {preferenceFirst.map((technician) => {
+                const key = `${booking.id}:${technician.id}`;
+                const confirming = confirmKey === key;
+                return (
+                  <View key={technician.id} style={styles.match}>
+                    <View style={styles.matchHeader}>
+                      <View style={styles.matchAvatar}>{technician.technician_avatar_url ? <Image source={{ uri: technician.technician_avatar_url }} style={styles.matchAvatarImage} contentFit="cover" /> : <Text style={styles.avatarLetter}>{technician.full_name?.charAt(0).toUpperCase() || 'T'}</Text>}</View>
+                      <View style={styles.matchCopy}>
+                        <View style={styles.titleRow}><Text style={styles.matchName}>{technician.full_name}</Text>{booking.preferred_technician_id === technician.id ? <Text style={styles.preferenceTag}>Customer preference</Text> : null}</View>
+                        <Text style={styles.detail}>{technician.years_experience} years · {technician.service_area || 'All areas'}</Text>
+                        {technician.technician_bio ? <Text style={styles.detail}>{technician.technician_bio}</Text> : null}
+                      </View>
+                    </View>
+                    <Pressable
+                      style={styles.secondary}
+                      disabled={busyId === booking.id}
+                      onPress={() => {
+                        if (!confirming) { setConfirmKey(key); return; }
+                        setConfirmKey('');
+                        void assign(booking, technician);
+                      }}
+                    >
+                      {busyId === booking.id ? <ActivityIndicator color="#1768E8" /> : <Text style={styles.secondaryText}>{confirming ? `Tap again to confirm ${technician.full_name}` : `Assign ${technician.full_name}`}</Text>}
+                    </Pressable>
+                  </View>
+                );
+              })}
             </View>
           );
         })}

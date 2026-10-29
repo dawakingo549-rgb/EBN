@@ -1,11 +1,12 @@
-import { useCallback, useState } from 'react';
-import { useFocusEffect, useRouter } from 'expo-router';
 import { ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from '@/components/native';
+import { PaymentConfirm } from '@/components/payment-confirm';
+import { TechnicianNav } from '@/components/technician-nav';
 import { advanceTechnicianBooking, getAssignedBookings, submitTechnicianEstimate, type BookingRow } from '@/lib/bookings';
-import { supabase } from '@/lib/supabase';
 import { isPreviewMode, stopPreviewMode } from '@/lib/demo-mode';
 import { sendTechnicianMessage } from '@/lib/notifications';
-import { TechnicianNav } from '@/components/technician-nav';
+import { supabase } from '@/lib/supabase';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
 
 export default function TechnicianScreen() {
   const router = useRouter();
@@ -156,6 +157,9 @@ export default function TechnicianScreen() {
             : job.status === 'In Progress'
               ? 'Repair Completed'
               : null;
+          // payment_status and paid_method are new columns; read them safely.
+          const payment = job as BookingRow & { payment_status?: string; paid_method?: string | null };
+          const isPaid = payment.payment_status === 'paid';
           return (
             <View key={job.id} style={styles.card}>
               <View style={styles.jobHeading}>
@@ -223,8 +227,22 @@ export default function TechnicianScreen() {
                   </Pressable>
                 </View>
               ) : null}
-              {job.status === 'Repair Completed' || job.status === 'Completed' ? (
-                <Text style={styles.completed}>Repair marked complete. Payment and final completion are the next workflow steps.</Text>
+              {job.status === 'Repair Completed' && !isPaid ? (
+                <View>
+                  <Text style={styles.completed}>Repair marked complete. Confirm payment to close this request.</Text>
+                  <PaymentConfirm
+                    bookingId={job.id}
+                    amount={job.estimated_amount}
+                    onDone={() => {
+                      setActionMessageIsSuccess(true);
+                      setActionMessage('Payment confirmed. The request is now completed.');
+                      void loadJobs();
+                    }}
+                  />
+                </View>
+              ) : null}
+              {job.status === 'Completed' ? (
+                <Text style={styles.completed}>Completed · Paid{payment.paid_method ? ` by ${payment.paid_method}` : ''}</Text>
               ) : null}
             </View>
           );
