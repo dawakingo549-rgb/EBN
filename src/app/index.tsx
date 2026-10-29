@@ -12,13 +12,33 @@ import {
   View,
 } from '@/components/native';
 import { supabase } from '@/lib/supabase';
+import { colors, fonts } from '@/theme';
+import * as Linking from 'expo-linking';
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
+import * as WebBrowser from 'expo-web-browser';
+import { useEffect, useState } from 'react';
+
+WebBrowser.maybeCompleteAuthSession();
 
 type UserRole = 'Client' | 'Technician';
 
 function homeFor(role: string) {
   return String(role).toLowerCase() === 'technician' ? '/technician-home' : '/home';
+}
+
+// Reads ?query and #fragment values from a redirect URL without using new URL()
+function readParams(url: string) {
+  const params: Record<string, string> = {};
+  const [beforeHash, hash = ''] = url.split('#');
+  const query = beforeHash.split('?')[1] ?? '';
+  for (const part of [query, hash]) {
+    for (const pair of part.split('&')) {
+      if (!pair) continue;
+      const [key, value = ''] = pair.split('=');
+      params[decodeURIComponent(key)] = decodeURIComponent(value.replace(/\+/g, ' '));
+    }
+  }
+  return params;
 }
 
 export default function LoginScreen() {
@@ -31,81 +51,179 @@ export default function LoginScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [authMessage, setAuthMessage] = useState('');
   const [messageIsError, setMessageIsError] = useState(true);
 
-  async function submitAuth() {
-  if (!supabase) {
-    setMessageIsError(true);
-    setAuthMessage('Database not connected. Check the Supabase settings in the EBN root .env file.');
-    return;
-  }
-  const cleanEmail = email.trim().toLowerCase();
-  if (!cleanEmail || !password) {
-    setMessageIsError(true);
-    setAuthMessage('Enter your email address and password to continue.');
-    return;
-  }
-  if (isCreatingAccount && !fullName.trim()) {
-    setMessageIsError(true);
-    setAuthMessage('Enter your name to create an account.');
-    return;
+  // Sends the signed-in user to the right home page based on the role stored in the database
+  async function routeByProfile() {
+    if (!supabase) return;
+    const { data: userData, error: userError } = await supabase.auth.getUser();
+    if (userError || !userData.user) throw userError ?? new Error('Please sign in again.');
+
+    const { data: profile, error: profileError } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', userData.user.id)
+      .single();
+    if (profileError) throw profileError;
+
+    const accountRole = String(profile.role);
+    if (accountRole.toLowerCase() === 'admin') {
+      router.replace('/home');
+      return;
+    }
+    router.replace(homeFor(accountRole));
   }
 
-  setIsSubmitting(true);
-  setAuthMessage('');
-  try {
-    if (isCreatingAccount) {
-      const { data, error } = await supabase.auth.signUp({
-  email: cleanEmail,
-  password,
-  options: { data: { full_name: fullName.trim(), role } },
-});
+  // Completes a Google sign-in from the URL Google/Supabase sent us back to
+  async function finishFromUrl(url: string) {
+    if (!supabase) return;
+    const params = readParams(url);
+    if (params.error_description || params.error) {
+      throw new Error(params.error_description || params.error);
+    }
+    if (params.code) {
+      const { error } = await supabase.auth.exchangeCodeForSession(params.code);
       if (error) throw error;
-
-      // If email confirmation is on in Supabase, there is no session yet
-      if (!data.session) {
-        setMessageIsError(false);
-        setAuthMessage('Account created. Check your email to confirm it, then sign in.');
-        setIsCreatingAccount(false);
-        return;
-      }
-      router.replace(homeFor(role));
+    } else if (params.access_token && params.refresh_token) {
+      const { error } = await supabase.auth.setSession({
+        access_token: params.access_token,
+        refresh_token: params.refresh_token,
+      });
+      if (error) throw error;
     } else {
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: cleanEmail,
-        password,
+      return;
+    }
+    await routeByProfile();
+  }
+
+  // Web only: when the browser comes back from Google, finish the sign-in
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const href = window.location.href;
+    if (!/[?&#](code|access_token|error_description)=/.test(href)) return;
+    setIsGoogleLoading(true);
+    finishFromUrl(href)
+      .catch((error) => {
+        setMessageIsError(true);
+        setAuthMessage(error instanceof Error ? error.message : 'Google sign-in failed.');
+      })
+      .finally(() => {
+        setIsGoogleLoading(false);
+        window.history.replaceState({}, '', window.location.pathname);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function signInWithGoogle() {
+    if (!supabase) {
+      setMessageIsError(true);
+      setAuthMessage('Database not connected. Check the Supabase settings in the EBN root .env file.');
+      return;
+    }
+    setIsGoogleLoading(true);
+    setAuthMessage('');
+    try {
+      if (Platform.OS === 'web') {
+        const { error } = await supabase.auth.signInWithOAuth({
+          provider: 'google',
+          options: { redirectTo: window.location.origin },
+        });
+        if (error) throw error;
+        return; // the browser leaves for Google and comes back to this page
+      }
+
+      const redirectTo = Linking.createURL('auth-callback');
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo, skipBrowserRedirect: true },
       });
       if (error) throw error;
 
-      const { data: profile, error: profileError } = await supabase
-        .from('profiles')
-        .select('role')
-        .eq('id', data.user.id)
-        .single();
-      if (profileError) throw profileError;
-
-      const accountRole = String(profile.role);
-
-      if (accountRole.toLowerCase() === 'admin') {
-        router.replace('/home');
-        return;
-      }
-      if (accountRole.toLowerCase() !== String(role).toLowerCase()) {
-        await supabase.auth.signOut();
-        setMessageIsError(true);
-        setAuthMessage(`This email is registered as a ${accountRole} account. Select ${accountRole} below.`);
-        return;
-      }
-      router.replace(homeFor(accountRole));
+      const result = await WebBrowser.openAuthSessionAsync(data.url, redirectTo);
+      if (result.type !== 'success') return;
+      await finishFromUrl(result.url);
+    } catch (error) {
+      setMessageIsError(true);
+      setAuthMessage(error instanceof Error ? error.message : 'Google sign-in failed.');
+    } finally {
+      setIsGoogleLoading(false);
     }
-  } catch (error) {
-    setMessageIsError(true);
-    setAuthMessage(error instanceof Error ? error.message : 'Sign-in failed. Please check your details and try again.');
-  } finally {
-    setIsSubmitting(false);
   }
-}
+
+  async function submitAuth() {
+    if (!supabase) {
+      setMessageIsError(true);
+      setAuthMessage('Database not connected. Check the Supabase settings in the EBN root .env file.');
+      return;
+    }
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !password) {
+      setMessageIsError(true);
+      setAuthMessage('Enter your email address and password to continue.');
+      return;
+    }
+    if (isCreatingAccount && !fullName.trim()) {
+      setMessageIsError(true);
+      setAuthMessage('Enter your name to create an account.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    setAuthMessage('');
+    try {
+      if (isCreatingAccount) {
+        const { data, error } = await supabase.auth.signUp({
+          email: cleanEmail,
+          password,
+          options: { data: { full_name: fullName.trim(), role } },
+        });
+        if (error) throw error;
+
+        // If email confirmation is on in Supabase, there is no session yet
+        if (!data.session) {
+          setMessageIsError(false);
+          setAuthMessage('Account created. Check your email to confirm it, then sign in.');
+          setIsCreatingAccount(false);
+          return;
+        }
+        router.replace(homeFor(role));
+      } else {
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: cleanEmail,
+          password,
+        });
+        if (error) throw error;
+
+        const { data: profile, error: profileError } = await supabase
+          .from('profiles')
+          .select('role')
+          .eq('id', data.user.id)
+          .single();
+        if (profileError) throw profileError;
+
+        const accountRole = String(profile.role);
+
+        if (accountRole.toLowerCase() === 'admin') {
+          router.replace('/home');
+          return;
+        }
+        if (accountRole.toLowerCase() !== String(role).toLowerCase()) {
+          await supabase.auth.signOut();
+          setMessageIsError(true);
+          setAuthMessage(`This email is registered as a ${accountRole} account. Select ${accountRole} below.`);
+          return;
+        }
+        router.replace(homeFor(accountRole));
+      }
+    } catch (error) {
+      setMessageIsError(true);
+      setAuthMessage(error instanceof Error ? error.message : 'Sign-in failed. Please check your details and try again.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
 
   async function sendPasswordReset() {
     if (!supabase) {
@@ -114,7 +232,6 @@ export default function LoginScreen() {
       return;
     }
 
-    // Safely convert email to string to avoid event/trim crashes
     const safeEmail = String(email || '').trim();
 
     if (!safeEmail) {
@@ -143,6 +260,7 @@ export default function LoginScreen() {
           <View style={styles.logo}>
             <Text style={styles.logoText}>EBN</Text>
             <Text style={styles.logoCaption}>ELECTRONICS MAINTENANCE</Text>
+            <View style={styles.logoBar} />
           </View>
 
           <View style={styles.heading}>
@@ -233,9 +351,20 @@ export default function LoginScreen() {
               <View style={styles.divider} />
             </View>
 
-            <Pressable style={styles.googleButton} onPress={() => { setMessageIsError(false); setAuthMessage('Google sign-in is not enabled yet. Use your email and password for now.'); }}>
-              <Text style={styles.googleG}>G</Text>
-              <Text style={styles.googleText}>Continue with Google</Text>
+            <Pressable
+              accessibilityRole="button"
+              style={styles.googleButton}
+              onPress={() => { void signInWithGoogle(); }}
+              disabled={isGoogleLoading}
+            >
+              {isGoogleLoading ? (
+                <ActivityIndicator color={colors.primary} />
+              ) : (
+                <>
+                  <Text style={styles.googleG}>G</Text>
+                  <Text style={styles.googleText}>Continue with Google</Text>
+                </>
+              )}
             </Pressable>
 
             <View style={styles.createAccountRow}>
@@ -250,7 +379,7 @@ export default function LoginScreen() {
                 <Pressable
                   key={item}
                   style={[styles.roleButton, role === item && styles.activeRole]}
-                  onPress={() => setRole(item)}
+                  onPress={() => { setRole(item); setAuthMessage(''); }}
                 >
                   <Text
                     style={[
@@ -270,24 +399,9 @@ export default function LoginScreen() {
   );
 }
 
-const colors = {
-  background: '#F7F9FC',
-  navy: '#071B3A',
-  blue: '#1769E8',
-  text: '#17243A',
-  muted: '#8491A5',
-  border: '#E2E8F0',
-  white: '#FFFFFF',
-};
-
 const styles = StyleSheet.create({
-  flex: {
-    flex: 1,
-  },
-  safeArea: {
-    flex: 1,
-    backgroundColor: colors.background,
-  },
+  flex: { flex: 1 },
+  safeArea: { flex: 1, backgroundColor: colors.background },
   content: {
     flexGrow: 1,
     width: '100%',
@@ -297,40 +411,31 @@ const styles = StyleSheet.create({
     paddingTop: 34,
     paddingBottom: 28,
   },
-  logo: {
-    alignItems: 'center',
-    marginBottom: 40,
-  },
+  logo: { alignItems: 'center', marginBottom: 40 },
   logoText: {
     color: colors.navy,
     fontSize: 42,
-    fontWeight: '900',
+    fontFamily: fonts.bold,
     letterSpacing: 2,
   },
   logoCaption: {
     color: colors.navy,
     fontSize: 10,
-    fontWeight: '700',
+    fontFamily: fonts.semibold,
     letterSpacing: 1.4,
     marginTop: -2,
   },
-  heading: {
-    marginBottom: 24,
+  logoBar: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.accent,
+    marginTop: 10,
   },
-  title: {
-    color: colors.text,
-    fontSize: 27,
-    fontWeight: '800',
-  },
-  subtitle: {
-    color: colors.muted,
-    fontSize: 14,
-    marginTop: 5,
-  },
-  form: {
-    gap: 15,
-    paddingBottom: 24,
-  },
+  heading: { marginBottom: 24 },
+  title: { color: colors.ink, fontSize: 27, fontFamily: fonts.bold },
+  subtitle: { color: colors.muted, fontSize: 14, fontFamily: fonts.regular, marginTop: 5 },
+  form: { gap: 15, paddingBottom: 24 },
   inputWrap: {
     height: 54,
     backgroundColor: colors.white,
@@ -341,20 +446,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 15,
   },
-  inputIcon: {
-    color: colors.muted,
-    width: 27,
-    fontSize: 17,
-  },
+  inputIcon: { color: colors.muted, width: 27, fontSize: 17 },
   input: {
     flex: 1,
-    color: colors.text,
+    color: colors.ink,
     fontSize: 14,
+    fontFamily: fonts.regular,
     height: '100%',
   },
   showPassword: {
     color: colors.muted,
     fontSize: 12,
+    fontFamily: fonts.medium,
     paddingLeft: 8,
   },
   optionsRow: {
@@ -363,11 +466,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginTop: 1,
   },
-  remember: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
+  remember: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   checkbox: {
     width: 18,
     height: 18,
@@ -378,80 +477,41 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: colors.white,
   },
-  checkedBox: {
-    backgroundColor: colors.blue,
-    borderColor: colors.blue,
-  },
-  checkmark: {
-    color: colors.white,
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  optionText: {
-    color: colors.muted,
-    fontSize: 12,
-  },
-  link: {
-    color: colors.blue,
-    fontSize: 12,
-    fontWeight: '700',
-  },
+  checkedBox: { backgroundColor: colors.primary, borderColor: colors.primary },
+  checkmark: { color: colors.white, fontSize: 12, fontFamily: fonts.bold },
+  optionText: { color: colors.muted, fontSize: 12, fontFamily: fonts.regular },
+  link: { color: colors.primary, fontSize: 12, fontFamily: fonts.semibold },
   primaryButton: {
     alignSelf: 'stretch',
     zIndex: 1,
     height: 54,
     borderRadius: 15,
-    backgroundColor: colors.blue,
+    backgroundColor: colors.primary,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 5,
-    shadowColor: colors.blue,
+    shadowColor: colors.primary,
     shadowOpacity: 0.22,
     shadowRadius: 10,
     shadowOffset: { width: 0, height: 5 },
     elevation: 4,
   },
-  primaryButtonText: {
-    color: colors.white,
-    fontSize: 15,
-    fontWeight: '700',
-  },
+  primaryButtonText: { color: colors.white, fontSize: 15, fontFamily: fonts.semibold },
   authMessage: {
     borderRadius: 12,
     paddingHorizontal: 13,
     paddingVertical: 11,
     fontSize: 13,
+    fontFamily: fonts.regular,
     lineHeight: 18,
   },
-  authError: {
-    color: '#A3261A',
-    backgroundColor: '#FDE8E7',
-  },
-  authSuccess: {
-    color: '#17603A',
-    backgroundColor: '#E2F5E9',
-  },
-  arrow: {
-    position: 'absolute',
-    right: 20,
-    color: colors.white,
-    fontSize: 20,
-  },
-  orRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  divider: {
-    height: 1,
-    backgroundColor: colors.border,
-    flex: 1,
-  },
-  orText: {
-    color: colors.muted,
-    fontSize: 12,
-  },
+  authError: { color: colors.danger, backgroundColor: colors.dangerBg },
+  authSuccess: { color: '#17603A', backgroundColor: '#E2F5E9' },
+  arrow: { position: 'absolute', right: 20, color: colors.white, fontSize: 20 },
+  orRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  divider: { height: 1, backgroundColor: colors.border, flex: 1 },
+  orText: { color: colors.muted, fontSize: 12, fontFamily: fonts.regular },
   googleButton: {
     height: 52,
     borderWidth: 1,
@@ -463,21 +523,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 10,
   },
-  googleG: {
-    color: '#4285F4',
-    fontSize: 17,
-    fontWeight: '900',
-  },
-  googleText: {
-    color: colors.text,
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  createAccountRow: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    marginTop: 2,
-  },
+  googleG: { color: '#4285F4', fontSize: 17, fontFamily: fonts.bold },
+  googleText: { color: colors.ink, fontSize: 13, fontFamily: fonts.medium },
+  createAccountRow: { flexDirection: 'row', justifyContent: 'center', marginTop: 2 },
   roleSwitch: {
     height: 50,
     padding: 4,
@@ -486,40 +534,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     marginTop: 5,
   },
-  roleButton: {
-    flex: 1,
-    borderRadius: 13,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  activeRole: {
-    backgroundColor: colors.navy,
-  },
-  roleText: {
-    color: colors.muted,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  activeRoleText: {
-    color: colors.white,
-  },
-  previewArea: {
-    gap: 8,
-    marginTop: 8,
-    padding: 14,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#D8E4F4',
-    backgroundColor: '#EEF4FC',
-  },
-  previewTitle: { color: colors.navy, fontSize: 13, fontWeight: '800' },
-  previewNote: { color: colors.muted, fontSize: 11, lineHeight: 16 },
-  previewButtons: { flexDirection: 'row', gap: 10, marginTop: 2 },
-  previewButton: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 12, paddingHorizontal: 8 },
-  clientPreviewButton: { backgroundColor: colors.blue },
-  technicianPreviewButton: { backgroundColor: colors.navy },
-  previewAdminButton: { minHeight: 40, borderWidth: 1, borderColor: colors.navy, backgroundColor: colors.white },
-  adminPreviewText: { color: colors.navy, fontSize: 12, fontWeight: '800' },
-  clientPreviewText: { color: colors.white, fontSize: 12, fontWeight: '800' },
-  technicianPreviewText: { color: colors.white, fontSize: 12, fontWeight: '800' },
+  roleButton: { flex: 1, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  activeRole: { backgroundColor: colors.navy },
+  roleText: { color: colors.muted, fontSize: 13, fontFamily: fonts.semibold },
+  activeRoleText: { color: colors.white },
 });
